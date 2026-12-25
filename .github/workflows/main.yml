@@ -1,0 +1,57 @@
+name: Build FAMICORE (NES) for Spruce OS
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack ZIP if uploaded directly
+        run: |
+          if [ ! -f src/famicore_sdl.cpp ] && [ -f FAMICORE-SpruceOS-AllInOne.zip ]; then
+            unzip -o FAMICORE-SpruceOS-AllInOne.zip
+          elif [ ! -f src/famicore_sdl.cpp ]; then
+            ZIP="$(ls *.zip 2>/dev/null | head -n 1 || true)"
+            if [ -n "$ZIP" ]; then
+              unzip -o "$ZIP"
+            fi
+          fi
+          if [ ! -f src/famicore_sdl.cpp ] || [ ! -f src/stb_truetype.h ]; then
+            echo "ERROR: src/famicore_sdl.cpp or src/stb_truetype.h not found. Please upload FAMICORE-SpruceOS-AllInOne.zip to the repository."
+            exit 1
+          fi
+          ls -la src/famicore_sdl.cpp src/stb_truetype.h
+      - name: Write ARM64 Dockerfile (ubuntu 20.04 / glibc 2.31)
+        run: |
+          cat << 'EOF' > Dockerfile
+          FROM ubuntu:20.04
+          ENV DEBIAN_FRONTEND=noninteractive
+          RUN (apt-get -o Acquire::Check-Valid-Until=false update || (sed -i 's|ports.ubuntu.com|old-releases.ubuntu.com|g; s|archive.ubuntu.com|old-releases.ubuntu.com|g; s|security.ubuntu.com|old-releases.ubuntu.com|g' /etc/apt/sources.list && apt-get -o Acquire::Check-Valid-Until=false update)) \
+              && apt-get install -y --no-install-recommends g++ libsdl2-dev ca-certificates \
+              && rm -rf /var/lib/apt/lists/*
+          WORKDIR /work
+          CMD ["g++", "-O3", "-mtune=cortex-a53", "-std=c++17", "-static-libstdc++", "-static-libgcc", "-Wall", "src/famicore_sdl.cpp", "-lSDL2", "-lm", "-o", "App/FAMICORE/famicore"]
+          EOF
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Build ARM64 binary (glibc 2.31 compatible)
+        run: |
+          docker build --progress=plain --platform linux/arm64 -t famicore-spruce .
+          docker run --rm --platform linux/arm64 -u "$(id -u):$(id -g)" -v "$PWD:/work" famicore-spruce
+          file App/FAMICORE/famicore
+      - name: Package SD-Card-Ready ZIP
+        run: |
+          mkdir -p dist_sd/App/FAMICORE dist_sd/Emu/FAMICORE
+          cp App/FAMICORE/* dist_sd/App/FAMICORE/
+          cp Emu/FAMICORE/* dist_sd/Emu/FAMICORE/
+          chmod +x dist_sd/App/FAMICORE/famicore dist_sd/App/FAMICORE/launch.sh dist_sd/Emu/FAMICORE/launch.sh
+          cd dist_sd && zip -r ../FAMICORE-SDCARD-READY.zip App Emu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FAMICORE-SDCARD-READY
+          path: FAMICORE-SDCARD-READY.zip
